@@ -373,6 +373,20 @@ class AmmoniteUI : public UI
             js += "})";
             Eval(js);
             SendOutputs();
+            SendMidiIns();
+            return;
+        }
+        // the MIDI input device: our standalone host's, as the output
+        if(std::strcmp(msg, "midiins") == 0)
+        {
+            SendMidiIns();
+            return;
+        }
+        if(std::strncmp(msg, "midiin ", 7) == 0 || std::strcmp(msg, "midiin") == 0)
+        {
+            if(hostMidiIn_ != nullptr)
+                hostMidiIn_(msg[6] == ' ' ? msg + 7 : "");
+            SendMidiIns();
             return;
         }
         // the output device: our standalone host's (in a DAW the page never hears of one)
@@ -396,7 +410,7 @@ class AmmoniteUI : public UI
                 const int idx = VisibleIndexOf(id);
                 if(idx >= 0)
                     setParameterValue((uint32_t)idx, ClampParam(id, v));
-                else if(IsRouteId(id) && engine_ != nullptr) // not a host parameter: the engine's, then the state
+                else if(IsNoHostId(id) && engine_ != nullptr) // not a host parameter: the engine's, then the state
                 {
                     engine_->SetParam(id, v);
                     routesDirty_ = true;
@@ -475,6 +489,13 @@ class AmmoniteUI : public UI
     {
         if(hostOutputs_ != nullptr && ready_)
             Eval(std::string("ammo.outputs(") + hostOutputs_() + ")");
+    }
+
+    /** The host's MIDI inputs to the page: ammo.midiins({cur, list: [{id, name}]}). */
+    void SendMidiIns()
+    {
+        if(hostMidiIns_ != nullptr && ready_)
+            Eval(std::string("ammo.midiins(") + hostMidiIns_() + ")");
     }
 
     void Eval(const std::string& js)
@@ -559,7 +580,7 @@ class AmmoniteUI : public UI
     }
 
     /** A whole patch (a value per id): every host parameter through the host, so host and engine agree; the
-     *  routes into the engine and the plugin's state. */
+     *  others (the routes, each channel's Played by) into the engine and the plugin's state. */
     void ApplyValues(const float* byId)
     {
         for(int i = 0; i < VisibleParamCount(); i++)
@@ -569,8 +590,9 @@ class AmmoniteUI : public UI
             editParameter((uint32_t)i, false);
         }
         if(engine_ != nullptr)
-            for(int id = kRouteBase; id < kPoolEnd; id++)
-                engine_->SetParam(id, byId[id]);
+            for(int id = 0; id < kNumIds; id++)
+                if(IsNoHostId(id))
+                    engine_->SetParam(id, byId[id]);
         setState("routes", Engine::RoutesText(byId).c_str());
         routesDirty_ = false;
         SendValues(byId);
@@ -820,6 +842,8 @@ class AmmoniteUI : public UI
             }
             js += "},cpu:";
             Num(js, f.cpu, "%.4f");
+            js += ",mk:";
+            Num(js, f.midiKeys, "%.0f");
             js += ",ch:{";
             bool firstCh = true;
             for(int s = 0; s < AMMO_SLOTS; s++)
@@ -847,6 +871,11 @@ class AmmoniteUI : public UI
                 js += ",k:";
                 Num(js, c.peak);
                 js += c.hit ? ",h:1" : ",h:0";
+                if(c.keys > 0)
+                {
+                    js += ",ky:";
+                    Num(js, c.keys, "%.0f");
+                }
                 js += ",sd:";
                 Num(js, c.hitSeed, "%.0f");
                 js += ",st:";
@@ -930,6 +959,9 @@ class AmmoniteUI : public UI
     HostOutputFn  hostOutput_  = reinterpret_cast<HostOutputFn>(GetProcAddress(GetModuleHandleW(nullptr), "ammo_host_output"));
     std::string   wantOutput_;
     bool          haveWantOutput_ = false;
+    // ... and its MIDI inputs (ammo_host_midi_ins / ammo_host_midi_in)
+    HostOutputsFn hostMidiIns_ = reinterpret_cast<HostOutputsFn>(GetProcAddress(GetModuleHandleW(nullptr), "ammo_host_midi_ins"));
+    HostOutputFn  hostMidiIn_  = reinterpret_cast<HostOutputFn>(GetProcAddress(GetModuleHandleW(nullptr), "ammo_host_midi_in"));
     WavWriter     wav_;
     std::wstring  recPath_;
     double        recRate_ = 48000.0;

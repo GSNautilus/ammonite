@@ -14,7 +14,7 @@
 #define AMMO_UNIQUE_ID           d_cconst('A', 'm', 'o', 'D')
 
 // A synth that plays by itself: no audio in, stereo out. IS_SYNTH gives it
-// a MIDI input (hosts expect one on an instrument); it ignores the notes.
+// a MIDI input: a keyboard plays the selected channel (the engine's MIDI slot).
 #define DISTRHO_PLUGIN_IS_SYNTH           1
 #define DISTRHO_PLUGIN_NUM_INPUTS         0
 #define DISTRHO_PLUGIN_NUM_OUTPUTS        2

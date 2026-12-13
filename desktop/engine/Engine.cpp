@@ -189,9 +189,13 @@ float Engine::GetParam(int id) const
     return id >= 0 && id < kNumIds ? params_[id].load(std::memory_order_relaxed) : 0.f;
 }
 
-void Engine::Process(float* outL, float* outR, int frames, const HostClock* clock)
+void Engine::Process(float* outL, float* outR, int frames, const HostClock* clock, const MidiMsg* midi, int nMidi)
 {
     ScopedFlushToZero ftz;
+    midiIn_    = midi;
+    nMidiIn_   = midi != nullptr && nMidi > 0 ? nMidi : 0;
+    midiNext_  = 0;
+    midiFrame_ = 0;
     int       done = 0;
     HostClock sub;
     if(clock)
@@ -204,6 +208,48 @@ void Engine::Process(float* outL, float* outR, int frames, const HostClock* cloc
             sub.beat += sub.bpm / 60.0 / sr_ * (double)n;
         done += n;
     }
+    if(midiNext_ < nMidiIn_) // past the block's end: at the start of the next
+    {
+        midiFrame_ = midi[nMidiIn_ - 1].frame;
+        DeliverMidi(1);
+    }
+    midiIn_  = nullptr;
+    nMidiIn_ = 0;
+}
+
+void Engine::DeliverMidi(int n)
+{
+    LiveEvent ev[64];
+    int       k = 0;
+    for(; midiNext_ < nMidiIn_ && midiIn_[midiNext_].frame < midiFrame_ + n && k < 64; midiNext_++)
+    {
+        const MidiMsg& m  = midiIn_[midiNext_];
+        const int      st = m.data[0] & 0xF0, d1 = m.data[1] & 0x7F, d2 = m.data[2] & 0x7F;
+        LiveEvent      e;
+        e.at   = m.frame - midiFrame_;
+        e.at   = e.at < 0 ? 0 : e.at >= n ? n - 1 : e.at;
+        e.note = d1;
+        e.vel  = (float)d2 / 127.f;
+        if(st == 0x90 && d2 > 0)
+            e.type = kLiveOn;
+        else if(st == 0x80 || st == 0x90)
+            e.type = kLiveOff;
+        else if(st == 0xB0 && d1 == 64)
+            e.type = kLivePedal; // down at 64 and over: vel >= 0.5
+        else if(st == 0xB0 && (d1 == 120 || d1 == 123))
+            e.type = kLiveAllOff; // all sound off, all notes off
+        else
+            continue;
+        ev[k++] = e;
+    }
+    midiFrame_ += n;
+    if(k == 0)
+        return;
+    // every channel the keyboard plays (a channel that stopped listening lets its keys go itself: Channel)
+    for(int s = 0; s < kSlots; s++)
+        if(I(params_[SlotId(s, cGen)].load(std::memory_order_relaxed)) != kGenOff &&
+           I(params_[SlotId(s, cPlay)].load(std::memory_order_relaxed)) != kPlayConductor)
+            ch_[s].Live(ev, k);
 }
 
 bool Engine::PrepareMod()
@@ -325,6 +371,12 @@ void Engine::ProcessBlock(float* outL, float* outR, int n, const HostClock* cloc
     f.instance   = instance_;
     f.sampleRate = sr_;
     f.block      = (uint32_t)n;
+    f.midiKeys = 0;
+    for(int s = 0; s < kSlots; s++)
+    {
+        f.ch[s].keys = ch_[s].LiveHeld();
+        f.midiKeys += f.ch[s].keys;
+    }
     f.cpu        = (float)(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * sr_ / n);
     tele_.publish();
 }
@@ -409,6 +461,23 @@ void Engine::SubBlock(float* outL, float* outR, int n, const HostClock* clock, b
         p.level         = v(cLevel);
         p.pan           = v(cPan);
         p.mute          = v(cMute) >= 0.5f;
+        p.play          = I(v(cPlay));
+        p.latch         = v(cLatch) >= 0.5f;
+        p.keyGen        = I(v(cKeyGen));
+        KeyArpParams& ka = p.ka;
+        ka.order         = I(v(cKaOrder));
+        ka.range         = I(v(cKaRange));
+        ka.octPath       = I(v(cKaOctPath));
+        ka.div           = I(v(cKaDiv));
+        ka.gate          = v(cKaGate);
+        ka.repeat        = I(v(cKaRepeat));
+        ka.length        = I(v(cKaLength));
+        ka.density       = v(cKaDensity);
+        ka.rotate        = I(v(cKaRotate));
+        ka.ratchet       = v(cKaRatchet);
+        ka.velocity      = I(v(cKaVelocity));
+        ka.octave        = I(v(cKaOctave));
+        ka.change        = I(v(cKaChange));
         p.show          = v(cShow) >= 0.5f;
         p.arp.degree    = I(v(cDegree));
         p.arp.octave    = I(v(cOctave));
@@ -479,7 +548,9 @@ void Engine::SubBlock(float* outL, float* outR, int n, const HostClock* clock, b
         duckFrom[s] = fx.duckSrc - 1 != s && fx.duckAmt > 0.f ? fx.duckSrc - 1 : -1; // a slot does not duck itself
     }
 
-    // every channel's voices first (a ducked channel needs its source's envelope for this block), then the strips
+    // the keyboard's notes to its channel, then every channel's voices (a ducked channel needs its source's
+    // envelope for this block), then the strips
+    DeliverMidi(n);
     for(int s = 0; s < kSlots; s++)
     {
         bool want = false;
@@ -569,8 +640,8 @@ std::string Engine::Save() const
 std::string Engine::RoutesText(const float* values)
 {
     std::string out = "ammonite-desktop 4\n";
-    for(int id = kRouteBase; id < kPoolEnd; id++)
-        if(std::fabs(values[id] - ParamInfo(id).def) >= 1e-7f)
+    for(int id = 0; id < kNumIds; id++)
+        if(IsNoHostId(id) && std::fabs(values[id] - ParamInfo(id).def) >= 1e-7f)
             AppendLine(out, id, values[id]);
     return out;
 }
@@ -578,7 +649,7 @@ std::string Engine::RoutesText(const float* values)
 std::string Engine::SaveRoutes() const
 {
     std::vector<float> values(kNumIds);
-    for(int id = kRouteBase; id < kPoolEnd; id++)
+    for(int id = 0; id < kNumIds; id++)
         values[id] = params_[id].load(std::memory_order_relaxed);
     return RoutesText(values.data());
 }
@@ -588,8 +659,8 @@ bool Engine::LoadRoutes(const char* text, size_t len)
     std::vector<float> values(kNumIds);
     if(!ParseState(text, len, values.data()))
         return false;
-    for(int id = kRouteBase; id < kPoolEnd; id++)
-        if(params_[id].load(std::memory_order_relaxed) != values[id])
+    for(int id = 0; id < kNumIds; id++)
+        if(IsNoHostId(id) && params_[id].load(std::memory_order_relaxed) != values[id])
             params_[id].store(values[id], std::memory_order_relaxed);
     return true;
 }

@@ -73,6 +73,10 @@ class ParamValueEvent(C.Structure):
                 ("key", C.c_int16), ("value", C.c_double)]
 
 
+class MidiEvent(C.Structure):
+    _fields_ = [("header", EventHeader), ("port_index", C.c_uint16), ("data", C.c_uint8 * 3)]
+
+
 class Transport(C.Structure):
     _fields_ = [("header", EventHeader), ("flags", C.c_uint32), ("song_pos_beats", C.c_int64),
                 ("song_pos_seconds", C.c_int64), ("tempo", C.c_double), ("tempo_inc", C.c_double),
@@ -84,6 +88,7 @@ class Transport(C.Structure):
 
 CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END = 5, 7, 8
 CLAP_EVENT_TRANSPORT = 9
+CLAP_EVENT_MIDI = 10
 HAS_TEMPO, HAS_BEATS, HAS_TSIG, IS_PLAYING = 1, 2, 8, 16
 BEATTIME = 1 << 31
 
@@ -269,6 +274,7 @@ class Inst:
         self.gui = C.cast(gui, C.POINTER(Gui)).contents if gui else None
         self.steady = 0
         self.pending = []
+        self.pending_midi = []
         self.out_log = []  # (type, param_id, value) of every event the plugin sent out
         self._out_cb = OUT_PUSH(self._push)
         self.out_events = OutEvents(None, self._out_cb)
@@ -301,6 +307,10 @@ class Inst:
         v = C.c_double()
         self.params.contents.get_value(self.p, pid, C.byref(v))
         return v.value
+
+    def midi(self, status, d1, d2=0):
+        """Queued: a MIDI message sent with the next process() call, at its first sample."""
+        self.pending_midi.append((status, d1, d2))
 
     def set_param(self, pid, value):
         """Queued: sent with the next process() call, at its first sample."""
@@ -343,6 +353,9 @@ class Inst:
             evs = [ParamValueEvent(EventHeader(C.sizeof(ParamValueEvent), 0, 0, CLAP_EVENT_PARAM_VALUE, 0),
                                    pid, None, -1, -1, -1, -1, val) for pid, val in self.pending]
             self.pending = []
+            evs += [MidiEvent(EventHeader(C.sizeof(MidiEvent), 0, 0, CLAP_EVENT_MIDI, 0), 0, (C.c_uint8 * 3)(*m))
+                    for m in self.pending_midi]
+            self.pending_midi = []
             cb = (IN_SIZE(lambda l: len(evs)), IN_GET(lambda l, i: C.addressof(evs[i])))
             ins = InEvents(None, cb[0], cb[1])
             tr = None

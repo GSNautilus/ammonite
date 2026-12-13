@@ -72,7 +72,7 @@
   var DEST_SYMS = ['level', 'pan', 'tune', 'shape', 'detune', 'sub', 'noise', 'drive', 'glide', 'cutoff', 'reso', 'filter_type', 'filt_amt',
                    'filt_a', 'filt_d', 'amp_a', 'amp_d', 'amp_s', 'amp_r', 'pitch_amt', 'pitch_d', 'arp_gate', 'arp_density', 'arp_vary', 'arp_ratchet',
                    'chord_strum', 'rhy_chance', 'drum_tune', 'drum_decay', 'drum_tone', 'drum_snap', 'fx_drive', 'fx_tone', 'cho_rate', 'cho_depth',
-                   'cho_mix', 'dly_fb', 'dly_damp', 'dly_mix', 'rev_send', 'duck_amt'];
+                   'cho_mix', 'dly_fb', 'dly_damp', 'dly_mix', 'rev_send', 'duck_amt', 'ka_gate', 'ka_density', 'ka_ratchet'];
   var GLOBAL_TARGETS = ['swing', 'volume', 'rev_size', 'rev_decay', 'rev_damp', 'rev_pre', 'rev_width', 'rev_return', 'glue', 'ceiling'];
   var LDIVB = [64, 32, 16, 8, 4, 3, 2, 1.5, 1, 2 / 3, 0.75, 0.5, 1 / 3, 0.25, 1 / 6, 0.125]; // the LFO divisions in beats
   var assign = null; // assigning a source: {src} (any channel's targets, and the Conductor's)
@@ -88,6 +88,8 @@
   var KINDS = {
     level: ['level', 'pct'], pan: ['pan', 'bip'], degree: ['range', 'deg'], oct: ['range', 'octs'],
     arp_range: ['range', 'range'], arp_div: ['div', 'div'], arp_len: ['len', 'steps'], arp_gate: ['level', 'pct'],
+    ka_range: ['range', 'range'], ka_div: ['div', 'div'], ka_len: ['len', 'steps'], ka_gate: ['level', 'pct'], ka_density: ['density', 'pct'],
+    ka_ratchet: ['chance', 'pct'], ka_rotate: ['range', 'int'], ka_repeat: ['range', 'int'], ka_oct: ['range', 'octs'],
     arp_density: ['density', 'pct'], arp_vary: ['chance', 'pct'], arp_ratchet: ['chance', 'pct'],
     shape: ['wave', 'pct'], detune: ['detune', 'cents'], sub: ['level', 'pct'], noise: ['density', 'pct'],
     cutoff: ['filter', 'hz'], reso: ['reso', 'pct'], filter_type: ['type', 'type'], drive: ['drive', 'pct'],
@@ -295,6 +297,7 @@
     toast: function (text) { toast(text); },
     info: function (o) { INFO = o; },
     outputs: function (o) { if (MINI) return; var first = !OUTS; OUTS = o; if (first) structure = true; else fillOutputs(); },
+    midiins: function (o) { if (MINI) return; var first = !MIDIS; MIDIS = o; if (first) structure = true; else fillMidiIns(); },
     tick: function (list, host) {
       var a = performance.now(), n = list.length, i;
       if (host) { F.idleMs = host.idleMs; F.evalMs = host.evalMs; }
@@ -304,6 +307,7 @@
       for (i = 0; i < n; i++) {
         var f = list[i], blockMs = f.sr > 0 ? 1000 * f.bl / f.sr : 2.7;
         Q.push({ t: a - (n - 1 - i) * blockMs, f: f });
+        for (var ks = 0; ks < SLOTS; ks++) CH[ks].keys = f.ch[ks] && f.ch[ks].ky || 0; // the keyboard's notes each channel holds
         if (f.cpu != null) CPU.push({ t: a, c: f.cpu, k: f.cpk != null ? f.cpk : f.cpu, ms: blockMs }); // cpk: Mini's frames fold blocks, their worst
         // every note into its channel's history as it arrives (sampling one frame per paint would miss most),
         // stamped for when the page shows that frame
@@ -401,7 +405,7 @@
   if (MINI) KEEP = ['tab', 'open', 'secs', 'grps', 'last', 'single', 'mnames', 'pins', 'bar', 'uiv', 'page'];
   var UI_KEY = MINI ? 'ammo.mini.ui' : 'ammo.ui';
   /* each section's group */
-  var GRP_OF = { pat: 'gen', pitch: 'gen', chord: 'gen', drum: 'inst', osc: 'inst', filt: 'inst', amp: 'inst',
+  var GRP_OF = { pat: 'gen', pitch: 'gen', chord: 'gen', knotes: 'gen', krhythm: 'gen', kplay: 'gen', drum: 'inst', osc: 'inst', filt: 'inst', amp: 'inst',
                  drive: 'fx', cho: 'fx', dly: 'fx', rev: 'fx', duck: 'fx', vis: 'vg', part: 'vg' };
   function secsOf(s) { return ui.secs[s] || {}; }
   function isOpen(s) { return !!ui.open[s]; }
@@ -432,7 +436,7 @@
   function activeSlots() { var out = []; for (var s = 0; s < SLOTS; s++) if (sval(s, 'gen') > 0) out.push(s); return out; }
   function slotName(s) { return 'Channel ' + (s + 1); }
   var GEN_ARP = 1, GEN_CHORD = 2, GEN_BASS = 3, GEN_RHYTHM = 4, INST_DRUM = 1;
-  var STRUCT = { gen: 1, chord_rhythm: 1, inst: 1, cho_mode: 1 }; // parameters that change which sections (or knobs) a channel has
+  var STRUCT = { gen: 1, chord_rhythm: 1, inst: 1, cho_mode: 1, play: 1, kgen: 1 }; // parameters that change which sections (or knobs) a channel has
   /** A parameter whose change rebuilds the panel: STRUCT's, and the pool's that add or remove rows (an LFO's sync
       swaps its Rate and Division knobs; in use; a route's source and target). */
   function isStruct(sym) { return !!STRUCT[sym] || /^(lfo\d+_(on|sync)|macro\d+_on|route\d+_(src|target))$/.test(sym); }
@@ -455,6 +459,20 @@
     return out;
   }
   function slotSub(s) {
+    if (playBy(s) !== PLAY_KEYBOARD) return genSub(s);
+    return 'KEYBOARD · ' + (keyArp(s) ? 'ARP · ' + nameOf(sid(s, 'ka_order')).toUpperCase() + ' · ' + Knobs.fmt('div', sval(s, 'ka_div')) : 'PLAY') +
+      (sval(s, 'latch') >= 0.5 ? ' · LATCH' : '');
+  }
+  var PLAY_CONDUCTOR = 0, PLAY_KEYBOARD = 1;
+  /** Keyboard mode with the Keyboard Arp (not Play). */
+  function keyArp(s) { return playBy(s) === PLAY_KEYBOARD && Math.round(sval(s, 'kgen')) === 1; }
+  var STEPS_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="2" y="12" width="4" height="9" rx="1"></rect>' +
+    '<rect x="8" y="5" width="4" height="16" rx="1"></rect><rect x="14" y="9" width="4" height="12" rx="1"></rect><rect x="20" y="14" width="3" height="7" rx="1"></rect></svg>';
+  function playIcon(v) { return v === '1' ? KEYS_SVG.replace(/width="16" height="16"/, 'width="14" height="14"') : STEPS_SVG; }
+  var PLAY_TITLE = { 0: 'Conductor mode: the channel writes its own music from the song (click: Keyboard)',
+                     1: 'Keyboard mode: the keys you hold play it, with its Keyboard settings under GENERATOR (click: Conductor)' };
+  function playBy(s) { return SLOTP.play == null ? 0 : Math.round(val(sid(s, 'play'))); }
+  function genSub(s) {
     var div = Knobs.fmt('div', sval(s, 'arp_div'));
     switch (genOf(s)) {
       case GEN_ARP: return nameOf(sid(s, 'arp_mode')) + ' · ' + nameOf(sid(s, 'arp_pool')) + ' · ' + div;
@@ -528,9 +546,31 @@
     document.querySelectorAll('select.outsel').forEach(function (el) { if (document.activeElement !== el) el.innerHTML = outOptions(); });
     document.querySelectorAll('.outpick').forEach(function (el) { el.title = 'Output device: ' + OUTS.name + ', ' + OUTS.rate + ' Hz'; });
   }
+  /* the MIDI keyboard, in our standalone host only (in a DAW the DAW routes MIDI to the plugin): a keyboard icon
+     and the list of inputs, asked for again as the pointer comes over it. It plays every channel whose row button
+     says Keyboard or Both. */
+  var MIDIS = null, midiAsked = 0;
+  var KEYS_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">' +
+    '<rect x="2.5" y="5" width="19" height="14" rx="2"></rect><path d="M8 5v8M12 5v8M16 5v8M6.5 13h3M10.5 13h3M14.5 13h3" stroke-linecap="round"></path></svg>';
+  function midiOptions() {
+    var o = '<option value=""' + (MIDIS.cur ? '' : ' selected') + '>No MIDI input</option>';
+    (MIDIS.list || []).forEach(function (d) { o += '<option value="' + esc(d.id) + '"' + (MIDIS.cur === d.id ? ' selected' : '') + '>' + esc(d.name) + '</option>'; });
+    return o;
+  }
+  function midiTitle() { return MIDIS.cur ? 'MIDI input: ' + MIDIS.cur + '. It plays every channel set to Keyboard or Both (the button in its row).' : 'MIDI input: none'; }
+  function midiHtml() {
+    if (!MIDIS) return '';
+    return '<label class="outpick midipick' + (MIDIS.cur ? ' open' : '') + '" title="' + esc(midiTitle()) + '">' + KEYS_SVG + '<select class="sel outsel midisel" data-midiin="1">' + midiOptions() + '</select></label>';
+  }
+  function fillMidiIns() {
+    document.querySelectorAll('select.midisel').forEach(function (el) { if (document.activeElement !== el) el.innerHTML = midiOptions(); });
+    document.querySelectorAll('.midipick').forEach(function (el) { el.title = midiTitle(); el.classList.toggle('open', !!MIDIS.cur); });
+  }
   document.addEventListener('pointerover', function (e) {
     var t = e.target;
-    if (OUTS && t && t.classList && t.classList.contains('outsel') && performance.now() - outAsked > 1000) { outAsked = performance.now(); send('outputs'); }
+    if (!t || !t.classList || !t.classList.contains('outsel')) return;
+    if (t.classList.contains('midisel')) { if (MIDIS && performance.now() - midiAsked > 1000) { midiAsked = performance.now(); send('midiins'); } }
+    else if (OUTS && performance.now() - outAsked > 1000) { outAsked = performance.now(); send('outputs'); }
   });
   /** A knob, its name, and under a knob a route can move, its tags (filled in by refresh(), so a route made mid-drag
       shows its tag at once). */
@@ -812,7 +852,7 @@
       '<div class="preset"><button data-act="preset-prev" title="Previous preset">‹</button><span class="name" data-txt="preset"></span><button data-act="preset-next" title="Next preset">›</button></div>' +
       '<button class="iconbtn lg txt" data-act="open" title="Load a patch file (Ctrl+O)">Load</button>' +
       '<button class="iconbtn lg txt" data-act="save" title="Save the patch to a file (Ctrl+S)">Save</button>' +
-      '<div class="grow"></div>' + cpuHtml() + outputHtml() + '<canvas class="hfader master" data-id="' + gid('volume') + '" title="Master volume (as the Conductor\'s)"></canvas>' +
+      '<div class="grow"></div>' + cpuHtml() + midiHtml() + outputHtml() + '<canvas class="hfader master" data-id="' + gid('volume') + '" title="Master volume (as the Conductor\'s)"></canvas>' +
       recb + play + bar + (MINI ? '</div>' : dock + '<button class="iconbtn lg" data-act="rail" title="Collapse the panel">' + toEdge + '</button></div>') +
       '<div class="tabs" role="tablist">';
     tabs.forEach(function (t) { out += '<button class="tab" role="tab" data-tab="' + t[0] + '" aria-selected="' + (ui.tab === t[0]) + '">' + t[1] + (t[2] ? ' ' + t[2] : '') + '</button>'; });
@@ -928,6 +968,7 @@
       '<span class="note" data-note="' + s + '"></span>' +
       '<canvas class="hfader" data-id="' + sid(s, 'level') + '" title="Level"></canvas>' +
       '<canvas class="hfader pan" data-id="' + sid(s, 'pan') + '" title="Pan"></canvas>' +
+      '<button class="tog playby" data-playby="' + s + '"></button>' +
       (MINI ? '' : '<button class="tog eye" data-id="' + sid(s, 'show') + '" data-toggle="1" title="Show in the visualizer"></button>') +
       '<button class="tog mute" data-id="' + sid(s, 'mute') + '" data-toggle="1" title="Mute">M</button></div>';
     if (!open) return html + '</div>';
@@ -957,7 +998,8 @@
           noteRow(s, [k('rhy_rotate', 'Rotate'), '<div></div>', k('seed', 'Seed')], 0)) +
         csec(s, 'pitch', 'PITCH', srow('rollview', s, [k('degree', 'Degree'), k('oct', 'Octave'), k('tune', 'Fine')]));
     }
-    body = cgrp(s, 'gen', 'GENERATOR', chipRow(sid(s, 'gen'), ''), body);
+    body = playBy(s) === PLAY_KEYBOARD ? cgrp(s, 'gen', 'GENERATOR', chipRow(sid(s, 'kgen'), 'KEYBOARD'), keysHtml(s, k))
+                                        : cgrp(s, 'gen', 'GENERATOR', chipRow(sid(s, 'gen'), ''), body);
     var inst = '';
     if (isDrum(s)) inst += csec(s, 'drum', 'DRUM', '<div class="chipline">' + chipRow(sid(s, 'drum_model'), 'MODEL') + '</div>' +
       srow('drumview', s, [k('drum_tune', 'Tune'), k('drum_decay', 'Decay'), k('drum_tone', 'Tone'), k('drum_snap', 'Snap')]));
@@ -977,6 +1019,19 @@
       '<div class="hint">The stage is the scope (Visual tab): this channel is one of its waves. Its look, motion and particles belong to the 3D form.</div>');
     else body += cgrp(s, 'vg', 'VISUAL', '', csec(s, 'vis', 'LOOK', vis) + csec(s, 'part', 'PARTICLES', particleHtml(s, look)));
     return html + '<div class="chbody">' + body + '</div></div>';
+  }
+
+  /** Keyboard mode's GENERATOR: Play (the keys as played), or the Keyboard Arp's notes, rhythm and playing; its own
+      settings, kept apart from the Conductor's. */
+  function keysHtml(s, k) {
+    if (!keyArp(s)) return '<div class="hint">Play: each key plays its note on this channel\'s sound for as long as you hold it.</div>';
+    return csec(s, 'knotes', 'NOTES', '<div class="chipline">' + chipRow(sid(s, 'ka_order'), 'ORDER') + '</div>' +
+        '<div class="chipline">' + chipRow(sid(s, 'ka_path'), 'OCTAVES') + '</div>' +
+        noteRow(s, [k('ka_range', 'Range'), k('ka_repeat', 'Repeat'), k('ka_oct', 'Octave')], 0)) +
+      csec(s, 'krhythm', 'RHYTHM', srow('stepview', s, [k('ka_div', 'Division'), k('ka_len', 'Length'), k('ka_density', 'Density'),
+        k('ka_gate', 'Gate'), k('ka_ratchet', 'Ratchet'), k('ka_rotate', 'Rotate')])) +
+      csec(s, 'kplay', 'PLAYING', '<div class="chipline">' + chipRow(sid(s, 'ka_vel'), 'VELOCITY') + chipRow(sid(s, 'ka_change'), 'NEW KEYS') + '</div>' +
+        '<div class="chipline">' + chipRow(sid(s, 'latch'), 'LATCH') + '</div>');
   }
 
   /** The channel's EFFECTS, after the instrument, in the order the sound passes them: Drive, Chorus, Delay, then the
@@ -1342,6 +1397,10 @@
       var want = b.getAttribute('data-camview') === vnow ? 'true' : 'false';
       if (b.getAttribute('aria-pressed') !== want) b.setAttribute('aria-pressed', want);
     });
+    document.querySelectorAll('[data-playby]').forEach(function (b) {
+      var pv = String(playBy(+b.getAttribute('data-playby')));
+      if (b.getAttribute('data-state') !== pv) { b.setAttribute('data-state', pv); b.innerHTML = playIcon(pv); b.title = PLAY_TITLE[pv]; }
+    });
     document.querySelectorAll('[data-toggle]').forEach(function (b) {
       var onv = val(+b.getAttribute('data-id')) >= 0.5 ? 'true' : 'false';
       if (b.getAttribute('aria-pressed') !== onv || (b.classList.contains('eye') && !b.firstChild)) {
@@ -1385,7 +1444,19 @@
       dly: function (s) { return sval(s, 'dly_mix') <= 0 ? 'off' : nameOf(sid(s, 'dly_div')) + ' · feedback ' + f(s, 'dly_fb', 'pct') + ' · mix ' + f(s, 'dly_mix', 'pct') + (sval(s, 'dly_pp') >= 0.5 ? ' · ping-pong' : ''); },
       rev: function (s) { return sval(s, 'rev_send') > 0 ? 'send ' + f(s, 'rev_send', 'pct') : 'off'; },
       duck: function (s) { return ducked(s) ? 'by ' + slotName(Math.round(sval(s, 'duck_src')) - 1) + ' · ' + f(s, 'duck_amt', 'pct') : 'off'; },
-      gen: function (s) { return nameOf(sid(s, 'gen')).toLowerCase() + ' · ' + SUMS[genOf(s) === GEN_CHORD ? 'chord' : 'pat'](s); },
+      gen: function (s) {
+        if (playBy(s) === PLAY_KEYBOARD) return 'keyboard · ' + (keyArp(s) ? 'arp · ' + SUMS.knotes(s) + ' · ' + SUMS.krhythm(s) : 'play');
+        return nameOf(sid(s, 'gen')).toLowerCase() + ' · ' + SUMS[genOf(s) === GEN_CHORD ? 'chord' : 'pat'](s);
+      },
+      knotes: function (s) {
+        var r = Math.round(sval(s, 'ka_range')), rp = Math.round(sval(s, 'ka_repeat'));
+        return nameOf(sid(s, 'ka_order')).toLowerCase() + (r > 1 ? ' · ' + r + ' octaves' : '') + (rp > 1 ? ' · repeat ' + rp : '');
+      },
+      krhythm: function (s) {
+        var len = Math.round(sval(s, 'ka_len'));
+        return Knobs.fmt('div', sval(s, 'ka_div')) + ' · ' + Math.floor(sval(s, 'ka_density') * len + 0.5) + '/' + len + ' · gate ' + f(s, 'ka_gate', 'pct');
+      },
+      kplay: function (s) { return nameOf(sid(s, 'ka_vel')).toLowerCase() + ' · ' + nameOf(sid(s, 'ka_change')).toLowerCase() + (sval(s, 'latch') >= 0.5 ? ' · latch' : ''); },
       inst: function (s) { return nameOf(sid(s, 'inst')).toLowerCase() + ' · ' + SUMS[isDrum(s) ? 'drum' : 'osc'](s); },
       vg: function (s) { return SUMS.vis(s); },
       part: function (s) {
@@ -1650,6 +1721,7 @@
       return;
     }
     if (t.hasAttribute('data-toggle')) { var id = +t.getAttribute('data-id'); setParam(id, val(id) >= 0.5 ? 0 : 1, true); return; }
+    if (t.hasAttribute('data-playby')) { var ps = +t.getAttribute('data-playby'); setParam(sid(ps, 'play'), playBy(ps) === PLAY_KEYBOARD ? 0 : 1, true); return; }
     if (act === 'dock') { ui.dock = other(ui.dock); structure = true; saveUi(); }
     else if (act === 'rail') { ui.rail = !ui.rail; structure = true; saveUi(); }
     else if (act === 'bar') toggleBar();
@@ -1682,6 +1754,7 @@
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (t.tagName === 'SELECT' && t.hasAttribute('data-out')) { send('output ' + t.value); t.blur(); return; }
+    if (t.tagName === 'SELECT' && t.hasAttribute('data-midiin')) { send('midiin ' + t.value); t.blur(); return; }
     if (t.tagName === 'SELECT' && t.hasAttribute('data-id')) {
       // Custom as it comes starts from the library progression it was on
       var selId = +t.getAttribute('data-id'), was = Math.round(val(selId));
@@ -1945,8 +2018,9 @@
   function drawSteps(cv, slot) {
     var g = fit2d(cv); if (!g) return;
     var ctx = g.ctx, w = g.w, h = g.h, c = CH[slot];
-    var len = Math.max(1, Math.round(sval(slot, 'arp_len'))), hits = Math.floor(sval(slot, 'arp_density') * len + 0.5), hue = hueOfSlot(slot), gate = sval(slot, 'arp_gate');
-    var rot = Math.round(sval(slot, 'rhy_rotate')) % len; // every generator's ROTATE
+    var ka = keyArp(slot), P = function (c, kk) { return sval(slot, ka ? kk : c); }; // Keyboard mode: the Keyboard Arp's rhythm
+    var len = Math.max(1, Math.round(P('arp_len', 'ka_len'))), hits = Math.floor(P('arp_density', 'ka_density') * len + 0.5), hue = hueOfSlot(slot), gate = P('arp_gate', 'ka_gate');
+    var rot = Math.round(P('rhy_rotate', 'ka_rotate')) % len; // every generator's ROTATE
     // the notes the engine foresees (stepNote: -1 a rest, -2 not known yet); none for a drum's fixed pitch
     var sn = c.active && c.sn && c.sn.length === len && !(genOf(slot) === GEN_RHYTHM && Math.round(sval(slot, 'rhy_pitch')) === 0) ? c.sn : null;
     pane(ctx, w, h);
@@ -2889,6 +2963,11 @@
     document.querySelectorAll('canvas.dot, canvas.bar').forEach(function (dv) {
       var sl = +dv.getAttribute('data-slot'), cc = CH[sl], mutedC = sval(sl, 'mute') >= 0.5 || cc.muted || !cc.active, hh = cc.hue == null ? 90 : cc.hue;
       if (dv.classList.contains('bar')) Knobs.chBar(dv, hh, cc.sat, Math.min(1, cc.amp), mutedC); else Knobs.chDot(dv, hh, cc.sat, Math.min(1, cc.amp), mutedC);
+    });
+    // the row button lights while the keyboard holds notes on its channel
+    document.querySelectorAll('[data-playby]').forEach(function (b) {
+      var lit = (CH[+b.getAttribute('data-playby')].keys || 0) > 0;
+      if (b.classList.contains('lit') !== lit) b.classList.toggle('lit', lit);
     });
     document.querySelectorAll('[data-note]').forEach(function (el) {
       var sl = +el.getAttribute('data-note'), cc = CH[sl], s2 = cc.active ? Knobs.NOTES[cc.pc] + Math.floor(cc.note / 12 - 1) : '';

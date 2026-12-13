@@ -13,6 +13,8 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
+#include <algorithm>
 
 #ifdef _WIN32
 # ifndef NOMINMAX
@@ -38,6 +40,7 @@ struct ApiRecording
 std::mutex                                     gRecLock;
 std::map<void*, std::unique_ptr<ApiRecording>> gRecs;
 std::map<void*, unsigned>                      gDropped;
+std::map<void*, std::vector<ammo::MidiMsg>>    gMidi; // ammo_midi's messages for the next ammo_process
 
 FILE* OpenUtf8(const char* path)
 {
@@ -91,6 +94,7 @@ AMMO_API void ammo_destroy(void* engine)
     {
         std::lock_guard<std::mutex> lk(gRecLock);
         gDropped.erase(engine);
+        gMidi.erase(engine);
     }
     delete E(engine);
 }
@@ -208,7 +212,29 @@ AMMO_API void ammo_process(void* engine, float* outL, float* outR, int frames, c
         hc.bpm     = clock->bpm;
         hc.beat    = clock->beat;
     }
-    E(engine)->Process(outL, outR, frames, clock ? &hc : nullptr);
+    std::vector<ammo::MidiMsg> midi;
+    {
+        std::lock_guard<std::mutex> lk(gRecLock);
+        auto                        it = gMidi.find(engine);
+        if(it != gMidi.end())
+        {
+            midi.swap(it->second);
+            gMidi.erase(it);
+        }
+    }
+    std::stable_sort(midi.begin(), midi.end(), [](const ammo::MidiMsg& a, const ammo::MidiMsg& b) { return a.frame < b.frame; });
+    E(engine)->Process(outL, outR, frames, clock ? &hc : nullptr, midi.empty() ? nullptr : midi.data(), (int)midi.size());
+}
+
+AMMO_API void ammo_midi(void* engine, int frame, int status, int data1, int data2)
+{
+    ammo::MidiMsg m;
+    m.frame   = frame < 0 ? 0 : frame;
+    m.data[0] = (uint8_t)status;
+    m.data[1] = (uint8_t)data1;
+    m.data[2] = (uint8_t)data2;
+    std::lock_guard<std::mutex> lk(gRecLock);
+    gMidi[engine].push_back(m);
 }
 
 AMMO_API int ammo_read_frame(void* engine, AmmoFrame* out)

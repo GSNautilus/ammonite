@@ -107,7 +107,7 @@ e.set("arp_mode", 3.4, 5)
 e.set("pan", -7, 5)
 check(e.get("tempo") == 240 and e.get("arp_mode", 5) == 3 and e.get("pan", 5) == -1,
       "set clamps to the range and rounds stepped values (tempo 999 -> 240, mode 3.4 -> 3, pan -7 -> -1)")
-hidden = GLOBAL_IDS + 100  # a reserved id in slot 1's block
+hidden = GLOBAL_IDS + 120  # a reserved id in slot 1's block (past its last parameter)
 e.set_id(hidden, 0.7)
 check(e.get_id(hidden) == 0.0, "a reserved (hidden) id ignores writes")
 e.set_id(pid("gen", 0) + 78, 3)

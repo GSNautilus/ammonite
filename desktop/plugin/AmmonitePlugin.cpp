@@ -114,8 +114,21 @@ class AmmonitePlugin : public Plugin
         setLatency((uint32_t)engine_->latency());
     }
 
-    void run(const float**, float** outputs, uint32_t frames, const MidiEvent*, uint32_t) override
+    void run(const float**, float** outputs, uint32_t frames, const MidiEvent* midiEvents, uint32_t midiEventCount) override
     {
+        // the MIDI input (the host's, or our standalone's keyboard): short messages to the engine's MIDI slot
+        uint32_t nm = 0;
+        for(uint32_t i = 0; i < midiEventCount && nm < kMaxMidi; i++)
+        {
+            const MidiEvent& ev = midiEvents[i];
+            if(ev.size < 2 || ev.size > MidiEvent::kDataSize)
+                continue;
+            ammo::MidiMsg& m = midi_[nm++];
+            m.frame          = (int)ev.frame;
+            m.data[0]        = ev.data[0];
+            m.data[1]        = ev.data[1];
+            m.data[2]        = ev.size > 2 ? ev.data[2] : 0;
+        }
         const TimePosition& t = getTimePosition();
         ammo::HostClock     hc;
         hc.valid   = t.bbt.valid;
@@ -128,12 +141,14 @@ class AmmonitePlugin : public Plugin
             // DPF's CLAP wrapper counts bar beats in quarter notes, the VST3 one in time-signature beats
             hc.beat = clapBeats_ || t.bbt.beatType <= 0.f ? beats : beats * 4.0 / t.bbt.beatType;
         }
-        engine_->Process(outputs[0], outputs[1], (int)frames, &hc);
+        engine_->Process(outputs[0], outputs[1], (int)frames, &hc, nm > 0 ? midi_ : nullptr, (int)nm);
     }
 
   private:
+    static constexpr uint32_t     kMaxMidi = 512; // DPF's most per block
     std::unique_ptr<ammo::Engine> engine_;
     bool                          clapBeats_ = false;
+    ammo::MidiMsg                 midi_[kMaxMidi];
 
     DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AmmonitePlugin)
 };

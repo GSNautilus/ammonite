@@ -66,7 +66,8 @@ class AmmoParamInfo(C.Structure):
 class AmmoChannelFrame(C.Structure):
     _fields_ = [("active", C.c_int), ("muted", C.c_int), ("gen", C.c_int), ("note", C.c_float), ("pitchClass", C.c_int), ("env", C.c_float),
                 ("rms", C.c_float), ("peak", C.c_float), ("hit", C.c_int), ("hitSeed", C.c_uint32), ("step", C.c_int),
-                ("length", C.c_int), ("stepNote", C.c_int8 * 16), ("voices", C.c_int), ("voiceNote", C.c_float * 6), ("duck", C.c_float), ("wave", C.c_float * WAVE_LEN)]
+                ("length", C.c_int), ("stepNote", C.c_int8 * 16), ("voices", C.c_int), ("voiceNote", C.c_float * 6), ("duck", C.c_float), ("wave", C.c_float * WAVE_LEN),
+                ("keys", C.c_int)]
 
 
 class AmmoFrame(C.Structure):
@@ -75,7 +76,7 @@ class AmmoFrame(C.Structure):
                 ("progLen", C.c_int), ("keyMask", C.c_int), ("chordMask", C.c_int), ("instance", C.c_int),
                 ("sampleRate", C.c_double), ("block", C.c_uint32), ("masterRms", C.c_float), ("masterPeak", C.c_float), ("glueGr", C.c_float), ("limitGr", C.c_float),
                 ("ch", AmmoChannelFrame * SLOTS), ("lfoRun", C.c_uint32), ("lfo", C.c_float * POOL_LFOS),
-                ("route", C.c_float * POOL_ROUTES), ("cpu", C.c_float)]
+                ("route", C.c_float * POOL_ROUTES), ("cpu", C.c_float), ("midiKeys", C.c_int)]
 
 
 if not os.path.exists(DLL_PATH):
@@ -100,6 +101,7 @@ DLL.ammo_load.argtypes = [C.c_void_p, C.c_char_p, C.c_int]
 DLL.ammo_version.restype = C.c_char_p
 DLL.ammo_latency.restype = C.c_int
 DLL.ammo_latency.argtypes = [C.c_void_p]
+DLL.ammo_midi.argtypes = [C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_int]
 
 # ---- the parameter table, by symbol
 PARAMS = {}
@@ -111,6 +113,7 @@ for i in range(DLL.ammo_param_count()):
     PARAMS[pi.symbol.decode()] = pi
 
 GLOBAL = {p.symbol.decode(): p.id for p in INFOS if p.group == b"global"}
+KEY_PARAMS = None  # filled below, once step_name and info_id exist
 POOL = {p.symbol.decode(): p.id for p in INFOS if p.group == b"pool"}  # the host's part of it: no routes
 SLOT_PARAMS = {}  # bare symbol -> offset in the slot block
 for p in INFOS:
@@ -132,10 +135,24 @@ def pid(name, slot=None):
     return GLOBAL_IDS + SLOT_STRIDE * slot + SLOT_PARAMS[name]
 
 
+def _key_params():
+    """The slot offsets of Played by and the Keyboard profile (not host parameters: not in SLOT_PARAMS)."""
+    out = {}
+    for off in range(SLOT_STRIDE):
+        pi = AmmoParamInfo()
+        if DLL.ammo_param_info_id(GLOBAL_IDS + off, C.byref(pi)):
+            sym = pi.symbol.decode().split("_", 1)[1] if pi.symbol.startswith(b"s1_") else pi.symbol.decode()
+            if sym in ("play", "latch", "kgen") or sym.startswith("ka_"):
+                out[sym] = off
+    return out
+
+
 def step_name(id_, step):
     buf = C.create_string_buffer(64)
     return buf.value.decode() if DLL.ammo_param_step_name(id_, step, buf, 64) else None
 
+
+KEY_PARAMS = _key_params()
 
 # ---- names of stepped values (indices)
 MODES = ["Off", "Loop", "Up", "Down", "Up-down", "Random"]
@@ -146,6 +163,8 @@ SCALES = ["Major", "Minor", "Dorian", "Phrygian", "Lydian", "Mixolydian", "Harmo
           "Pentatonic minor", "Blues", "Maj", "Min", "Sus2", "Sus4", "Maj7", "Min7", "Dom7", "Dim", "Aug", "Add9"]
 PROGS = ["Off", "Pop", "50s", "Sad", "Epic", "Jazz", "Vamp", "Canon", "Fall", "Custom"]
 MIDI_BASE = 36
+PLAY_BY = ["Conductor", "Keyboard"]
+PLAY_PARAM = 93  # Played by's offset in a slot's block (not a host parameter: not in SLOT_PARAMS)
 LFO_SHAPES = ["Sine", "Triangle", "Saw up", "Saw down", "Square", "Random", "Drift"]
 LFO_DIVS = ["16/1", "8/1", "4/1", "2/1", "1/1", "1/2.", "1/2", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16", "1/16T", "1/32"]
 
@@ -170,6 +189,31 @@ class Engine:
 
     def get(self, name, slot=None):
         return float(DLL.ammo_get_param(self.p, pid(name, slot)))
+
+    def midi(self, status, d1, d2=0, frame=0):
+        """A MIDI message for the next process call, at sample `frame` of its block."""
+        DLL.ammo_midi(self.p, frame, status, d1, d2)
+
+    def note_on(self, note, vel=100, frame=0):
+        self.midi(0x90, note, vel, frame)
+
+    def note_off(self, note, frame=0):
+        self.midi(0x80, note, 0, frame)
+
+    def play_by(self, slot, who):
+        """Who plays a channel: "Conductor", "Keyboard" or "Both" (a saved parameter, not a host one)."""
+        DLL.ammo_set_param(self.p, GLOBAL_IDS + SLOT_STRIDE * slot + PLAY_PARAM, float(PLAY_BY.index(who)))
+
+    def keys(self, slot, **kw):
+        """The Keyboard profile's settings by symbol (latch, kgen, ka_order, ka_div, ...; stepped ones by value or by
+        name), not host parameters."""
+        for sym, v in kw.items():
+            off = KEY_PARAMS[sym]
+            if isinstance(v, str):
+                info = info_id(GLOBAL_IDS + off)
+                names = [step_name(info.id, i) for i in range(info.steps)]
+                v = info.min + names.index(v)
+            DLL.ammo_set_param(self.p, GLOBAL_IDS + SLOT_STRIDE * slot + off, float(v))
 
     def set_id(self, id_, value):
         DLL.ammo_set_param(self.p, id_, float(value))
