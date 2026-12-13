@@ -45,6 +45,16 @@ select { font-family: inherit; }
 .cpu.hot .cpubar i, .cpu.hot .cpubar b { background: #ff6a6f; }
 .outpick { display: flex; align-items: center; gap: 6px; color: #9a9aa3; flex-shrink: 1; min-width: 0; }
 .outpick .outsel { width: 200px; min-width: 90px; }
+/* the MIDI input: just its icon (lit while one is open), the list opening from it */
+.midipick { position: relative; flex-shrink: 0; width: 28px; height: 28px; justify-content: center; border-radius: 6px; cursor: pointer; }
+.midipick:hover { background: rgba(255,255,255,0.06); }
+.midipick.open { color: #efe6d8; }
+.midipick .outsel { position: absolute; inset: 0; width: 100%; min-width: 0; opacity: 0; cursor: pointer; }
+/* who plays a channel (Conductor / Keyboard / Both): a button in its row, the pattern's bars, the keys, or both */
+.tog.playby { width: 34px; color: #9a9aa3; }
+.tog.playby[data-state="1"] { background: rgba(239,230,216,0.16); color: #efe6d8; }
+
+.tog.playby.lit { color: #ffffff; box-shadow: 0 0 0 1px rgba(239,230,216,0.7), 0 0 8px rgba(239,230,216,0.45); }
 .ptop .brand { font-size: 15px; font-weight: 600; letter-spacing: 0.32em; color: #efe6d8; margin-right: 10px; }
 .preset { display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 4px; border-radius: 9px; background: #1b1b1e; border: 1px solid #26262b; }
 .preset button { width: 30px; height: 30px; border: 0; border-radius: 6px; background: transparent; color: #a4a4ad; font-size: 18px; }

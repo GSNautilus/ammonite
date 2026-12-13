@@ -209,6 +209,26 @@ enum SlotParam
     cNoteShift = cMod1Src + 4 * 3,
     cNoteCount,
     cSeed,
+    // who plays the channel: the conductor (its generator), a MIDI keyboard, or both; every channel the keyboard
+    // plays sounds its keys at once (pfNoHost: saved with the patch, not a host parameter, so the host's parameter
+    // list keeps its order)
+    cPlay,
+    cLatch, // Keyboard: the last keys played go on after they are let go, until the next ones
+    // the Keyboard profile (Keyboard mode's generator settings, kept apart from the Conductor's: KeyArp.hpp)
+    cKeyGen,      // Play (the keys as played) or Arp
+    cKaOrder,
+    cKaRange,
+    cKaOctPath,
+    cKaDiv,
+    cKaGate,
+    cKaRepeat,
+    cKaLength,
+    cKaDensity,
+    cKaRotate,
+    cKaRatchet,
+    cKaVelocity,
+    cKaOctave,
+    cKaChange,
     kNumSlotParams
 };
 constexpr int kFirstRetiredSlotParam = cLfo1Shape, kEndRetiredSlotParam = cNoteShift; // 66 .. 89
@@ -264,6 +284,23 @@ inline const char* const kSeedNames[]       = {"Free", "1", "2", "3", "4", "5", 
                                              "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42",
                                              "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56",
                                              "57", "58", "59", "60", "61", "62", "63", "64"};
+inline const char* const kPlayNames[]        = {"Conductor", "Keyboard"};
+enum PlayBy
+{
+    kPlayConductor = 0, // the channel's generator writes its own music from the song (the Conductor profile)
+    kPlayKeyboard       // the keys held play it (the Keyboard profile); nothing of the Conductor's but the tempo
+};
+inline const char* const kKeyGenNames[]   = {"Play", "Arp"};
+enum KeyGen
+{
+    kKeyPlay = 0, // the keys as played, a voice each
+    kKeyArp
+};
+inline const char* const kKaOrderNames[]  = {"Up", "Down", "Ping-pong", "Ping-pong ends", "Down-up", "Random", "Random walk",
+                                             "As played", "Converge", "Diverge", "Chord"};
+inline const char* const kKaPathNames[]   = {"Wrap", "Ping-pong"};
+inline const char* const kKaVelNames[]    = {"As played", "Accent first", "Fixed"};
+inline const char* const kKaChangeNames[] = {"Join", "Join at once", "Restart", "Retrigger"}; // KeyArp.hpp KeyChange
 inline const char* const kDuckSourceNames[]   = {"Off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
 // modulation (Mod.hpp)
 inline const char* const kLfoShapeNames[]  = {"Sine", "Triangle", "Saw up", "Saw down", "Square", "Random", "Drift"};
@@ -285,7 +322,8 @@ inline const int kModDests[] = {-1,
                                 cArpGate, cArpDensity, cArpVary, cArpRatchet, cChordStrum, cRhythmChance,
                                 cDrumTune, cDrumDecay, cDrumTone, cDrumSnap,
                                 cFxDrive, cFxTone, cChorusRate, cChorusDepth, cChorusMix,
-                                cDelayFeedback, cDelayDamping, cDelayMix, cRevSend, cDuckAmount};
+                                cDelayFeedback, cDelayDamping, cDelayMix, cRevSend, cDuckAmount,
+                                cKaGate, cKaDensity, cKaRatchet};
 constexpr int            kNumModDests = sizeof(kModDests) / sizeof(kModDests[0]);
 /** The step of slot parameter `p` in kModDests (0 if a route cannot move it). */
 inline int ModDestStep(int p)
@@ -303,7 +341,8 @@ inline const char* const kModDestNames[kNumModDests] = {"None",
                                                         "Arp gate", "Arp density", "Arp vary", "Arp ratchet", "Strum", "Chance",
                                                         "Drum tune", "Drum decay", "Drum tone", "Drum snap",
                                                         "FX drive", "FX drive tone", "Chorus rate", "Chorus depth", "Chorus mix",
-                                                        "Delay feedback", "Delay damping", "Delay mix", "Reverb send", "Duck amount"};
+                                                        "Delay feedback", "Delay damping", "Delay mix", "Reverb send", "Duck amount",
+                                                        "Keys gate", "Keys density", "Keys ratchet"};
 
 constexpr uint32_t kA  = pfAutomatable;
 constexpr uint32_t kAI = pfAutomatable | pfInteger;
@@ -449,6 +488,23 @@ inline const ParamDef kSlotDefs[kNumSlotParams] = {
     {"Shift", "note_shift", 0.f, 15.f, 0.f, 16, nullptr, kAI},           // the Arp's notes, n places up the pool (mod its size)
     {"Count", "note_count", 0.f, 2.f, 0.f, 3, kNoteCountNames, kAI},    // Auto: the arp Steps, Chord's Arp Hits
     {"Seed", "seed", 0.f, 64.f, 0.f, 65, kSeedNames, kAI},             // the dice: Free, or a pattern per seed
+    {"Played by", "play", 0.f, 1.f, 0.f, 2, kPlayNames, pfInteger | pfNoHost}, // the conductor: a keyboard plays nothing until asked
+    {"Latch", "latch", 0.f, 1.f, 0.f, 2, kOffOnNames, pfInteger | pfBoolean | pfNoHost},
+    // the Keyboard profile: not host parameters (the host's list keeps its order), saved with the patch
+    {"Keys generator", "kgen", 0.f, 1.f, 1.f, 2, kKeyGenNames, pfInteger | pfNoHost},
+    {"Keys order", "ka_order", 0.f, 10.f, 0.f, 11, kKaOrderNames, pfInteger | pfNoHost}, // KeyArp.hpp KeyOrder
+    {"Keys range", "ka_range", 1.f, 4.f, 1.f, 4, nullptr, pfInteger | pfNoHost},
+    {"Keys octave path", "ka_path", 0.f, 1.f, 0.f, 2, kKaPathNames, pfInteger | pfNoHost},
+    {"Keys division", "ka_div", 0.f, 13.f, 9.f, 14, kArpDivNames, pfInteger | pfNoHost}, // 1/8
+    {"Keys gate", "ka_gate", 0.f, 1.f, 0.5f, 0, nullptr, pfNoHost},
+    {"Keys repeat", "ka_repeat", 1.f, 4.f, 1.f, 4, nullptr, pfInteger | pfNoHost},
+    {"Keys length", "ka_len", 1.f, 16.f, 8.f, 16, nullptr, pfInteger | pfNoHost},
+    {"Keys density", "ka_density", 0.f, 1.f, 1.f, 0, nullptr, pfNoHost},
+    {"Keys rotate", "ka_rotate", 0.f, 15.f, 0.f, 16, nullptr, pfInteger | pfNoHost},
+    {"Keys ratchet", "ka_ratchet", 0.f, 1.f, 0.f, 0, nullptr, pfNoHost},
+    {"Keys velocity", "ka_vel", 0.f, 2.f, 0.f, 3, kKaVelNames, pfInteger | pfNoHost},
+    {"Keys octave", "ka_oct", -3.f, 3.f, 0.f, 7, nullptr, pfInteger | pfNoHost},
+    {"Keys new keys", "ka_change", 0.f, 3.f, 0.f, 4, kKaChangeNames, pfInteger | pfNoHost},
 };
 
 inline const ParamDef kHiddenDef = {"(reserved)", "reserved", 0.f, 1.f, 0.f, 0, nullptr, pfHidden};
@@ -531,6 +587,9 @@ inline bool IsSlotId(int id, int& slot, int& p)
 inline bool IsGlobalId(int id) { return id >= 0 && id < kGlobalIds; }
 inline bool IsPoolId(int id) { return id >= kPoolBase && id < kNumIds; }
 inline bool IsRouteId(int id) { return id >= kRouteBase && id < kPoolEnd; }
+/** Saved with the patch but not a host parameter (pfNoHost): the routes, each channel's Played by. The plugin keeps
+ *  them as its state ("routes"). */
+inline bool IsNoHostId(int id);
 /** The value id of macro m (0..15). */
 inline int MacroId(int m) { return m < 4 ? gMacro1 + m : kMacroValBase + m; }
 
@@ -582,6 +641,7 @@ inline const VisibleTable& Visible()
     static const VisibleTable t;
     return t;
 }
+inline bool IsNoHostId(int id) { return id >= 0 && id < kNumIds && (ParamInfo(id).flags & (pfNoHost | pfHidden)) == pfNoHost; }
 inline int VisibleParamCount() { return Visible().count; }
 inline int VisibleId(int index) { return index >= 0 && index < Visible().count ? Visible().ids[index] : -1; }
 inline int VisibleIndexOf(int id) { return id >= 0 && id < kNumIds ? Visible().index[id] : -1; }

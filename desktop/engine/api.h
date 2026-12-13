@@ -66,6 +66,7 @@ typedef struct AmmoChannelFrame
     float    voiceNote[AMMO_POLY]; /* their notes, lowest voice first */
     float    duck;       /* how far its DUCK takes it down in this block, 0..1 */
     float    wave[AMMO_WAVE_LEN]; /* one period of the channel's output, phase-aligned */
+    int      keys;       /* the keyboard's notes it holds (Played by Keyboard or Both) */
 } AmmoChannelFrame;
 
 typedef struct AmmoFrame
@@ -86,6 +87,7 @@ typedef struct AmmoFrame
     float    lfo[AMMO_LFOS];     /* each LFO now, -1..1 (0 when it did not run) */
     float    route[AMMO_ROUTES]; /* per route, its target's position in its range after modulation (0..1), -1: not live */
     float    cpu;  /* the engine's time rendering this block over the block's length in real time (1: all of it) */
+    int      midiKeys; /* the keyboard's notes held, every channel's (keys down, or kept by the sustain pedal) */
 } AmmoFrame;
 
 AMMO_API void*  ammo_create(double sampleRate, int maxBlock);
@@ -102,6 +104,11 @@ AMMO_API int    ammo_save(void* engine, char* buf, int cap);
 AMMO_API int    ammo_load(void* engine, const char* buf, int len);
 AMMO_API const char* ammo_version(void);
 AMMO_API int         ammo_latency(void* engine); /* samples the output lags the music (the master limiter) */
+
+/* MIDI input (a keyboard): ammo_midi queues a 3-byte message for the next ammo_process, at sample `frame` of
+ * its block; notes, the sustain pedal (CC 64) and all-notes-off (CC 120, 123) play every channel the keyboard
+ * plays (its Played by: Keyboard or Both) */
+AMMO_API void ammo_midi(void* engine, int frame, int status, int data1, int data2);
 
 /* factory presets (engine/Presets.hpp) */
 AMMO_API int         ammo_preset_count(void);

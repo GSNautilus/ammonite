@@ -15,6 +15,13 @@
 
 namespace ammo {
 
+/** A short MIDI message for Process, at a sample offset in its block. */
+struct MidiMsg
+{
+    int     frame = 0;
+    uint8_t data[3] = {0, 0, 0};
+};
+
 class Engine
 {
   public:
@@ -31,8 +38,13 @@ class Engine
     /** Audio thread, at a block start: the engine-side copy of all params. */
 
     /** Audio thread: render a block (any size up to kMaxBlock; larger blocks
-     *  are split). Clock null = internal. */
-    void Process(float* outL, float* outR, int frames, const HostClock* clock);
+     *  are split). Clock null = internal. `midi`: the block's MIDI input in
+     *  time order (any MIDI channel): notes, the sustain pedal and
+     *  all-notes-off play the live voices of every channel the keyboard plays
+     *  (Played by Keyboard or Both, a generator on); the rest is ignored. */
+    void Process(float* outL, float* outR, int frames, const HostClock* clock, const MidiMsg* midi = nullptr,
+                 int nMidi = 0);
+
 
     Telemetry& telemetry() { return tele_; }
     /** The master output, after the master bus, while armed (Record.hpp). */
@@ -50,8 +62,9 @@ class Engine
      *  chunk's values, clamped; false if it is not a chunk. A version 2
      *  chunk's LFOs and routes become the pool's (ConvertV2). */
     static bool ParseState(const char* text, size_t len, float* values);
-    /** The routes alone, as a chunk: what a plugin keeps as its state (the routes are not host parameters).
-     *  RoutesText: the same from a value per id. LoadRoutes takes a chunk's routes and nothing else. */
+    /** The parameters that are not host parameters (IsNoHostId: the routes, each channel's Played by) alone, as a
+     *  chunk: what a plugin keeps as its state. RoutesText: the same from a value per id. LoadRoutes takes those
+     *  from a chunk and nothing else (one without them: their defaults). */
     std::string        SaveRoutes() const;
     static std::string RoutesText(const float* values);
     bool               LoadRoutes(const char* text, size_t len);
@@ -66,6 +79,9 @@ class Engine
     /** The routes and LFOs for this block, from the parameters; true if modulation runs on the kModBlock grid
      *  (a live route on a playing channel or a global target). */
     bool PrepareMod();
+    /** This stretch's MIDI (the next `n` samples of Process's block) to the live voices of every channel the
+     *  keyboard plays. */
+    void DeliverMidi(int n);
     /** Glue, the limiter at `ceiling`, the volume (as modulated). */
     void MasterBus(float* outL, float* outR, int frames, AmmoFrame& f, float glue, float ceiling, float volume);
 
@@ -97,6 +113,9 @@ class Engine
     float              src_[kNumModSources] = {};
     bool               srcFresh_ = false, retrig_[kPoolLfos] = {};
     bool               hostClockSeen_ = false;
+    // MIDI: Process's input while it runs
+    const MidiMsg*     midiIn_   = nullptr;
+    int                nMidiIn_ = 0, midiNext_ = 0, midiFrame_ = 0;
 };
 
 } // namespace ammo

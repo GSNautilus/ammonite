@@ -97,7 +97,18 @@
   GLOBAL.forEach(function (d, i) { add(i, d, -1); G[d[1]] = i; });
   // which notes a pattern plays (the engine's slot indices 90..92, past the retired 66..89)
   var NOTEDEF = [[90, ['Shift', 'note_shift', 0, 15, 0, 16]], [91, ['Count', 'note_count', 0, 2, 0, 3, ['Auto', 'Steps', 'Hits']]],
-                 [92, ['Seed', 'seed', 0, 64, 0, 65, ['Free'].concat(Array.from({ length: 64 }, function (_, i) { return String(i + 1); }))]]];
+                 [92, ['Seed', 'seed', 0, 64, 0, 65, ['Free'].concat(Array.from({ length: 64 }, function (_, i) { return String(i + 1); }))]],
+                 [93, ['Played by', 'play', 0, 1, 0, 2, ['Conductor', 'Keyboard']]],
+                 [94, ['Latch', 'latch', 0, 1, 0, 2, ['Off', 'On']]],
+                 // the Keyboard profile (as the engine's Params.hpp)
+                 [95, ['Keys generator', 'kgen', 0, 1, 1, 2, ['Play', 'Arp']]],
+                 [96, ['Keys order', 'ka_order', 0, 10, 0, 11, ['Up', 'Down', 'Ping-pong', 'Ping-pong ends', 'Down-up', 'Random', 'Random walk', 'As played', 'Converge', 'Diverge', 'Chord']]],
+                 [97, ['Keys range', 'ka_range', 1, 4, 1, 4]], [98, ['Keys octave path', 'ka_path', 0, 1, 0, 2, ['Wrap', 'Ping-pong']]],
+                 [99, ['Keys division', 'ka_div', 0, 13, 9, 14, N.div]], [100, ['Keys gate', 'ka_gate', 0, 1, 0.5, 0]],
+                 [101, ['Keys repeat', 'ka_repeat', 1, 4, 1, 4]], [102, ['Keys length', 'ka_len', 1, 16, 8, 16]],
+                 [103, ['Keys density', 'ka_density', 0, 1, 1, 0]], [104, ['Keys rotate', 'ka_rotate', 0, 15, 0, 16]],
+                 [105, ['Keys ratchet', 'ka_ratchet', 0, 1, 0, 0]], [106, ['Keys velocity', 'ka_vel', 0, 2, 0, 3, ['As played', 'Accent first', 'Fixed']]],
+                 [107, ['Keys octave', 'ka_oct', -3, 3, 0, 7]], [108, ['Keys new keys', 'ka_change', 0, 3, 0, 4, ['Join', 'Join at once', 'Restart', 'Retrigger']]]];
   for (var s = 0; s < SLOTS; s++) {
     SLOTDEF.forEach(function (d, p) { add(SLOT_BASE + STRIDE * s + p, d, s); if (!s) SP[d[1]] = p; });
     NOTEDEF.forEach(function (e) { add(SLOT_BASE + STRIDE * s + e[0], e[1], s); if (!s) SP[e[1][1]] = e[0]; });
@@ -570,7 +581,10 @@
     var nch = Object.keys(chans).length, cpu = Q.has('cpu') ? +Q.get('cpu') * (0.95 + 0.1 * Math.random()) :
       0.012 + 0.007 * nch + 0.004 * nch * Math.random() + (Math.random() < 0.01 ? 0.03 : 0);
     var f = { s: seq, b: beat, t: bpm, p: playing ? 1 : 0, h: 0, cr: h.cr, cd: h.cd, cq: h.cq, pp: h.pp, pl: h.pl, km: h.km, cm: h.cm,
-              sr: 48000, bl: 128, mr: mr, mp: mr * 1.4, ch: chans, lf: mod.lf, rt: mod.rt, cpu: cpu };
+              sr: 48000, bl: 128, mr: mr, mp: mr * 1.4, ch: chans, lf: mod.lf, rt: mod.rt, cpu: cpu,
+              mk: 0 };
+    // a key held now and then on every channel the keyboard plays (dev URL midi=1), so their buttons light
+    if (Q.has('midi') && (performance.now() % 2000) < 700) for (var ky in chans) if (Math.round(sv(+ky, 'play')) > 0) { chans[ky].ky = 2; f.mk += 2; }
     // the master bus: the glue takes half of what is over its threshold, the limiter what passes the ceiling
     var mdb = 20 * Math.log(Math.max(mr, 1e-5)) / Math.LN10;
     f.gg = Math.max(0, (mdb + 6 + 24 * V[G.glue]) * 0.5);
@@ -579,7 +593,8 @@
   }
 
   /* ------------------------------------------------------- the bridge */
-  var recStart = 0, outCur = '';
+  var recStart = 0, outCur = '', midiCur = 'Keystation 49 MK3';
+  function fakeMidis() { return { cur: midiCur, list: [{ id: 'Keystation 49 MK3', name: 'Keystation 49 MK3' }, { id: 'loopMIDI Port', name: 'loopMIDI Port' }] }; }
   function fakeOuts() {
     var list = [{ id: 'fr', name: 'Focusrite USB (Focusrite USB Audio)' }, { id: 'vb', name: 'CABLE In 16ch (VB-Audio Virtual Cable)' },
                 { id: 'hd', name: 'Speakers (Realtek(R) Audio)' }], cur = list.filter(function (d) { return d.id === outCur; })[0];
@@ -595,11 +610,15 @@
         window.ammo.presets(PRESETS.map(function (p) { return { n: p.n, b: p.b }; }), preset);
         window.ammo.info({ fmt: 'browser', inst: 1 });
         if (window.ammo.outputs) window.ammo.outputs(fakeOuts());
+        if (window.ammo.midiins) window.ammo.midiins(fakeMidis());
         setInterval(frame, 16);
         break;
       // the standalone host's output devices, as it answers them (a stand-in list)
       case 'outputs': window.ammo.outputs(fakeOuts()); break;
       case 'output': outCur = a.slice(1).join(' '); window.ammo.outputs(fakeOuts()); break;
+      // ... and its MIDI inputs; the channel the keyboard plays
+      case 'midiins': window.ammo.midiins(fakeMidis()); break;
+      case 'midiin': midiCur = a.slice(1).join(' '); window.ammo.midiins(fakeMidis()); break;
       case 'set': V[+a[1]] = +a[2]; break;
       case 'preset':
         applyPreset(+a[1]);

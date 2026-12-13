@@ -13,6 +13,10 @@
  *
  *  -out: the output device whose name contains `name` (e.g. -out CABLE).
  *
+ *  A MIDI keyboard (a WinMM input, chosen in the page beside the output and
+ *  remembered; the first one at the first start) plays every instance: its
+ *  messages go to the plugins as CLAP MIDI events.
+ *
  *  Default: AmmoniteDesktop.clap next to the exe (else AmmoniteTestWeb.clap),
  *  one instance, 120 BPM. */
 #ifndef NOMINMAX
@@ -41,6 +45,7 @@
 
 #include "clap/entry.h"
 #include "clap/events.h"
+#include <mmsystem.h>
 #include "clap/ext/audio-ports.h"
 #include "clap/ext/gui.h"
 #include "clap/ext/params.h"
@@ -259,12 +264,134 @@ double                    gActiveRate = 0.0;    // the rate the plugins are acti
 int64_t                   gSteady     = 0;      // CLAP steady time, on across devices (audio thread)
 const wchar_t*            kRegKey      = L"Software\\Ammonite\\Desktop";
 
+/* ----------------------------------------------------------------- MIDI
+   The keyboard: a WinMM input (by name, remembered under the same key, value
+   MidiIn; none saved: the first device, "-": none). Its callback (a thread of
+   WinMM's) queues each short message in a ring the audio thread empties into
+   the next block's events, at its start. */
+struct MidiRing
+{
+    static constexpr uint32_t kSize = 1024; // a power of 2
+    uint32_t                  buf[kSize];
+    std::atomic<uint32_t>     head{0}, tail{0}; // written by the callback, by the audio thread
+
+    void Push(uint32_t msg)
+    {
+        const uint32_t h = head.load(std::memory_order_relaxed);
+        if(h - tail.load(std::memory_order_acquire) >= kSize)
+            return; // full: dropped
+        buf[h & (kSize - 1)] = msg;
+        head.store(h + 1, std::memory_order_release);
+    }
+    bool Pop(uint32_t& msg)
+    {
+        const uint32_t t = tail.load(std::memory_order_relaxed);
+        if(t == head.load(std::memory_order_acquire))
+            return false;
+        msg = buf[t & (kSize - 1)];
+        tail.store(t + 1, std::memory_order_release);
+        return true;
+    }
+};
+MidiRing     gMidiRing;
+HMIDIIN      gMidiIn = nullptr;
+std::wstring gMidiName; // the device open (empty: none)
+
+void CALLBACK MidiInProc(HMIDIIN, UINT msg, DWORD_PTR, DWORD_PTR p1, DWORD_PTR)
+{
+    if(msg != MIM_DATA)
+        return;
+    const uint32_t m = (uint32_t)p1;
+    if((m & 0xF0u) < 0x80u || (m & 0xF0u) == 0xF0u)
+        return; // running status or system messages (clock, active sensing): not ours
+    gMidiRing.Push(m);
+}
+
+std::vector<std::wstring> ListMidiIns()
+{
+    std::vector<std::wstring> out;
+    const UINT                n = midiInGetNumDevs();
+    for(UINT i = 0; i < n; i++)
+    {
+        MIDIINCAPSW caps{};
+        if(midiInGetDevCapsW(i, &caps, sizeof caps) == MMSYSERR_NOERROR)
+            out.push_back(caps.szPname);
+    }
+    return out;
+}
+
+void CloseMidiIn()
+{
+    if(gMidiIn != nullptr)
+    {
+        midiInStop(gMidiIn);
+        midiInReset(gMidiIn);
+        midiInClose(gMidiIn);
+        gMidiIn = nullptr;
+        Log("MIDI input %s closed", Utf8(gMidiName).c_str());
+    }
+    gMidiName.clear();
+}
+
+/** Open the input named `name` (the first of that name); false if there is none or it cannot be opened. */
+bool OpenMidiIn(const std::wstring& name)
+{
+    CloseMidiIn();
+    if(name.empty())
+        return false;
+    const std::vector<std::wstring> list = ListMidiIns();
+    for(UINT i = 0; i < (UINT)list.size(); i++)
+        if(list[i] == name)
+        {
+            HMIDIIN        h = nullptr;
+            const MMRESULT r = midiInOpen(&h, i, (DWORD_PTR)&MidiInProc, 0, CALLBACK_FUNCTION);
+            if(r != MMSYSERR_NOERROR)
+            {
+                Log("MIDI input %s could not be opened (%u)", Utf8(name).c_str(), (unsigned)r);
+                return false; // another program may have it
+            }
+            midiInStart(h);
+            gMidiIn   = h;
+            gMidiName = name;
+            Log("MIDI input %s open", Utf8(name).c_str());
+            return true;
+        }
+    Log("MIDI input %s not found", Utf8(name).c_str());
+    return false;
+}
+
 /* --------------------------------------------------------------- audio */
 struct ClapIn
 {
-    clap_input_events_t ev;
-    static uint32_t CLAP_ABI Size(const clap_input_events_t*) { return 0; }
-    static const clap_event_header_t* CLAP_ABI Get(const clap_input_events_t*, uint32_t) { return nullptr; }
+    clap_input_events_t       ev;
+    static constexpr uint32_t kMax = 256;
+    clap_event_midi_t         midi[kMax];
+    uint32_t                  n = 0;
+    static uint32_t CLAP_ABI Size(const clap_input_events_t* l) { return static_cast<const ClapIn*>(l->ctx)->n; }
+    static const clap_event_header_t* CLAP_ABI Get(const clap_input_events_t* l, uint32_t i)
+    {
+        const ClapIn* in = static_cast<const ClapIn*>(l->ctx);
+        return i < in->n ? &in->midi[i].header : nullptr;
+    }
+    /** The keyboard's messages since the last block, at its start. */
+    void Fill()
+    {
+        n = 0;
+        uint32_t m;
+        while(n < kMax && gMidiRing.Pop(m))
+        {
+            clap_event_midi_t& e = midi[n++];
+            e.header.size        = sizeof e;
+            e.header.time        = 0;
+            e.header.space_id    = CLAP_CORE_EVENT_SPACE_ID;
+            e.header.type        = CLAP_EVENT_MIDI;
+            e.header.flags       = CLAP_EVENT_IS_LIVE;
+            e.port_index         = 0;
+            e.data[0]            = (uint8_t)(m & 0xFF);
+            e.data[1]            = (uint8_t)((m >> 8) & 0x7F);
+            e.data[2]            = (uint8_t)((m >> 16) & 0x7F);
+        }
+    }
 };
 struct ClapOut
 {
@@ -280,7 +407,7 @@ void AudioThread(IAudioClient* client, IAudioRenderClient* render, HANDLE event,
 
     ClapIn  in;
     ClapOut out;
-    in.ev.ctx = nullptr; in.ev.size = &ClapIn::Size; in.ev.get = &ClapIn::Get;
+    in.ev.ctx = &in; in.ev.size = &ClapIn::Size; in.ev.get = &ClapIn::Get;
     out.ev.ctx = nullptr; out.ev.try_push = &ClapOut::TryPush;
 
     for(Instance* inst : gInstances)
@@ -321,6 +448,7 @@ void AudioThread(IAudioClient* client, IAudioRenderClient* render, HANDLE event,
 
             clap_event_transport_t tr;
             gTransport.Fill(tr, n);
+            in.Fill();
             for(Instance* inst : gInstances)
             {
                 float* chans[2] = {inst->outL.data(), inst->outR.data()};
@@ -419,6 +547,17 @@ std::wstring SavedOutput()
 void SaveOutput(const std::wstring& id)
 {
     RegSetKeyValueW(HKEY_CURRENT_USER, kRegKey, L"Output", REG_SZ, id.c_str(), (DWORD)((id.size() + 1) * sizeof(wchar_t)));
+}
+/** The MIDI input chosen last (empty: never chosen; "-": none). */
+std::wstring SavedMidiIn()
+{
+    wchar_t buf[512] = L"";
+    DWORD   size     = sizeof buf;
+    return RegGetValueW(HKEY_CURRENT_USER, kRegKey, L"MidiIn", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS ? buf : L"";
+}
+void SaveMidiIn(const std::wstring& name)
+{
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRegKey, L"MidiIn", REG_SZ, name.c_str(), (DWORD)((name.size() + 1) * sizeof(wchar_t)));
 }
 
 void ReleaseOutput()
@@ -772,6 +911,39 @@ extern "C" __declspec(dllexport) int ammo_host_output(const char* id)
     SwitchOutput(want);
     return gOut.id == want ? 1 : 0;
 }
+/** The MIDI inputs: {"cur": the one open ("" none), "list": [{id, name}]} (an id is the device's name). */
+extern "C" __declspec(dllexport) const char* ammo_host_midi_ins()
+{
+    static std::string js;
+    js = "{\"cur\":";
+    JsonStr(js, gMidiName);
+    js += ",\"list\":[";
+    bool first = true;
+    for(const std::wstring& d : ListMidiIns())
+    {
+        js += first ? "{\"id\":" : ",{\"id\":";
+        JsonStr(js, d);
+        js += ",\"name\":";
+        JsonStr(js, d);
+        js += "}";
+        first = false;
+    }
+    js += "]}";
+    return js.c_str();
+}
+/** Play from the input named `id` ("": none), and remember it; 1 if it is open. */
+extern "C" __declspec(dllexport) int ammo_host_midi_in(const char* id)
+{
+    const std::wstring want = Wide(id ? id : "");
+    if(want == gMidiName && (gMidiIn != nullptr || want.empty()))
+        return want.empty() ? 0 : 1;
+    const bool ok = OpenMidiIn(want);
+    SaveMidiIn(want.empty() ? L"-" : want);
+    if(!ok && !want.empty())
+        MessageBoxW(nullptr, L"That MIDI input could not be opened (another program may be using it).", L"Ammonite",
+                    MB_ICONWARNING | MB_OK);
+    return ok ? 1 : 0;
+}
 
 /* ---------------------------------------------------------------- main */
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
@@ -874,6 +1046,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
     for(size_t i = 0; i < gInstances.size(); i++)
         OpenWindow(gInstances[i], (int)i);
 
+    // ---- the keyboard: the one chosen last, else (never chosen) the first there is
+    {
+        const std::wstring midi = SavedMidiIn();
+        if(midi.empty())
+        {
+            const std::vector<std::wstring> ins = ListMidiIns();
+            if(!ins.empty())
+                OpenMidiIn(ins[0]);
+        }
+        else if(midi != L"-")
+            OpenMidiIn(midi);
+    }
+
     // ---- go
     StartOutput();
     Log("running");
@@ -887,6 +1072,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int)
 
     // ---- shutdown
     gQuit.store(true);
+    CloseMidiIn();
     StopOutput();
     for(Instance* inst : gInstances)
     {

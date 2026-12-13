@@ -129,6 +129,12 @@ switch ($Action) {
                 if ($LASTEXITCODE -ne 0) { $failed += "$t $v" }
             }
         }
+        if ($Only -in @('all', 'plugin')) {
+            # Ammonite Desktop's MIDI input through its CLAP wrapper
+            Write-Host '==> test_plugin_midi.py' -ForegroundColor Cyan
+            & $py (Join-Path $PSScriptRoot 'test\tests\test_plugin_midi.py')
+            if ($LASTEXITCODE -ne 0) { $failed += 'test_plugin_midi.py' }
+        }
         if ($failed) { throw "failed: $($failed -join ', ')" }
         Write-Host 'All desktop test plugin checks passed.' -ForegroundColor Green
     }
